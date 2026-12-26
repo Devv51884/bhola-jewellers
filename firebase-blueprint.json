@@ -1,0 +1,176 @@
+{
+  "entities": {
+    "StoreSettings": {
+      "title": "Store Settings",
+      "description": "Public storefront configuration, marquee tickers, notice box, margins, and overrides",
+      "type": "object",
+      "properties": {
+        "brandName": { "type": "string", "description": "Display brand name", "maxLength": 80 },
+        "brandSubtitle": { "type": "string", "description": "Subtitle under brand name", "maxLength": 40 },
+        "monogram": { "type": "string", "description": "Logo monogram initials", "maxLength": 4 },
+        "city": { "type": "string", "description": "Default city for API Mitra live rates", "maxLength": 60 },
+        "topTicker": { "type": "string", "description": "Top marquee ticker text", "maxLength": 400 },
+        "bottomTicker": { "type": "string", "description": "Bottom disclaimer marquee text", "maxLength": 600 },
+        "noticeText": { "type": "string", "description": "Pinned Hindi/English store notice", "maxLength": 1200 },
+        "workingHours": { "type": "string", "description": "Store working hours line", "maxLength": 120 },
+        "branchNote": { "type": "string", "description": "Branch disclaimer line", "maxLength": 160 },
+        "gstPercent": { "type": "number", "description": "Applicable GST percentage" },
+        "gold9950Margin": { "type": "number", "description": "Margin per 10g added to live 24K base" },
+        "gold9999Margin": { "type": "number", "description": "Margin per 10g added to live 24K base for 99.99" },
+        "silver9999Margin": { "type": "number", "description": "Margin per kg added to live silver base" },
+        "products": { "type": "array", "description": "Product rows with optional manual overrides" },
+        "futures": { "type": "array", "description": "Future table rows (BID, ASK, High, Low)" },
+        "spots": { "type": "array", "description": "Spot table rows (GOLD $, SILVER $, INR $)" },
+        "updatedAt": { "type": "string", "description": "ISO timestamp of last update", "maxLength": 40 }
+      },
+      "required": ["brandName", "city", "topTicker", "bottomTicker"]
+    },
+    "CoinRate": {
+      "title": "Coin Rate",
+      "description": "Gold/silver coin or purity rate row shown on Coin Rates tab",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Display coin label", "maxLength": 120 },
+        "metal": { "type": "string", "description": "gold or silver", "maxLength": 20 },
+        "purity": { "type": "string", "description": "24k, 22k, 20k, 18k, 9950, 9999, silver", "maxLength": 20 },
+        "weightGrams": { "type": "number", "description": "Weight in grams" },
+        "makingPerUnit": { "type": "number", "description": "Fixed making/premium in INR" },
+        "includeGst": { "type": "boolean", "description": "Whether GST is included in displayed rate" },
+        "mode": { "type": "string", "description": "auto or manual", "maxLength": 10 },
+        "manualPrice": { "type": "number", "description": "Manual override price in INR" },
+        "sortOrder": { "type": "number", "description": "Display order" },
+        "active": { "type": "boolean", "description": "Whether shown to customers" }
+      },
+      "required": ["name", "mode", "active"]
+    },
+    "StoreUpdate": {
+      "title": "Store Update",
+      "description": "Date-filtered news or rate announcement shown on Updates tab",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Update headline", "maxLength": 160 },
+        "body": { "type": "string", "description": "Announcement content", "maxLength": 1500 },
+        "date": { "type": "string", "description": "YYYY-MM-DD date string", "maxLength": 20 },
+        "category": { "type": "string", "description": "Notice, Market, Offer, Holiday", "maxLength": 40 },
+        "createdAt": { "type": "string", "description": "ISO timestamp", "maxLength": 40 }
+      },
+      "required": ["title", "body", "date"]
+    },
+    "BannerSlide": {
+      "title": "Banner Slide",
+      "description": "Promotional banner carousel item on Liverate screen",
+      "type": "object",
+      "properties": {
+        "eyebrow": { "type": "string", "description": "Top small label", "maxLength": 60 },
+        "title": { "type": "string", "description": "Main highlight word", "maxLength": 80 },
+        "subtitle": { "type": "string", "description": "Bottom caption", "maxLength": 80 },
+        "imageUrl": { "type": "string", "description": "Relative or HTTPS banner image URL", "maxLength": 400 },
+        "sortOrder": { "type": "number", "description": "Display order" },
+        "active": { "type": "boolean", "description": "Whether shown in carousel" }
+      },
+      "required": ["title", "imageUrl", "active"]
+    },
+    "BankAccount": {
+      "title": "Bank Account",
+      "description": "Bank transfer details card displayed on Bank Details tab",
+      "type": "object",
+      "properties": {
+        "bankName": { "type": "string", "description": "Bank name", "maxLength": 80 },
+        "accountName": { "type": "string", "description": "Account holder name", "maxLength": 120 },
+        "accountNumber": { "type": "string", "description": "Account number", "maxLength": 40 },
+        "ifscCode": { "type": "string", "description": "IFSC code", "maxLength": 20 },
+        "branchName": { "type": "string", "description": "Branch name", "maxLength": 120 },
+        "sortOrder": { "type": "number", "description": "Display order" }
+      },
+      "required": ["bankName", "accountName", "accountNumber", "ifscCode", "branchName"]
+    },
+    "ContactEntry": {
+      "title": "Contact Entry",
+      "description": "Address or phone card shown on Contact tab",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "description": "address or phone", "maxLength": 20 },
+        "label": { "type": "string", "description": "Card title or desk name", "maxLength": 80 },
+        "value": { "type": "string", "description": "Address lines or phone number", "maxLength": 300 },
+        "sortOrder": { "type": "number", "description": "Display order" }
+      },
+      "required": ["type", "label", "value"]
+    },
+    "MarketRateSnapshot": {
+      "title": "Market Rate Snapshot",
+      "description": "Server-cached live bullion snapshot fetched from API Mitra",
+      "type": "object",
+      "properties": {
+        "city": { "type": "string", "description": "City queried", "maxLength": 60 },
+        "gold24kPerGram": { "type": "number", "description": "24K gold price per gram INR" },
+        "gold22kPerGram": { "type": "number", "description": "22K gold price per gram INR" },
+        "gold18kPerGram": { "type": "number", "description": "18K gold price per gram INR" },
+        "silverPerKg": { "type": "number", "description": "Silver price per kg INR" },
+        "usdInr": { "type": "number", "description": "USD to INR exchange rate" },
+        "goldChangePct": { "type": "number", "description": "Gold daily change percent" },
+        "silverChangePct": { "type": "number", "description": "Silver daily change percent" },
+        "source": { "type": "string", "description": "apimitra_live or cached or fallback", "maxLength": 30 },
+        "fetchedAt": { "type": "string", "description": "ISO timestamp", "maxLength": 40 }
+      },
+      "required": ["city", "gold24kPerGram", "silverPerKg", "source", "fetchedAt"]
+    },
+    "AdminUser": {
+      "title": "Admin User",
+      "description": "Authorized admin email record (server-managed)",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "description": "Normalized lowercase Google email", "maxLength": 160 },
+        "role": { "type": "string", "description": "owner or admin", "maxLength": 20 },
+        "addedAt": { "type": "string", "description": "ISO timestamp", "maxLength": 40 }
+      },
+      "required": ["email", "role"]
+    },
+    "PrivateConfig": {
+      "title": "Private Server Config",
+      "description": "Server-only API key configuration never exposed to clients",
+      "type": "object",
+      "properties": {
+        "apiMitraKey": { "type": "string", "description": "API Mitra secret key", "maxLength": 200 },
+        "updatedAt": { "type": "string", "description": "ISO timestamp", "maxLength": 40 }
+      }
+    }
+  },
+  "firestore": {
+    "/public_settings/{settingId}": {
+      "schema": "StoreSettings",
+      "description": "Public store settings document (store)"
+    },
+    "/coins/{coinId}": {
+      "schema": "CoinRate",
+      "description": "Public gold and silver coin rate entries"
+    },
+    "/updates/{updateId}": {
+      "schema": "StoreUpdate",
+      "description": "Public date-stamped store updates and notices"
+    },
+    "/banners/{bannerId}": {
+      "schema": "BannerSlide",
+      "description": "Public promotional banner carousel items"
+    },
+    "/bank_accounts/{bankId}": {
+      "schema": "BankAccount",
+      "description": "Public bank details cards"
+    },
+    "/contacts/{contactId}": {
+      "schema": "ContactEntry",
+      "description": "Public address and phone contact cards"
+    },
+    "/market_rates/{snapshotId}": {
+      "schema": "MarketRateSnapshot",
+      "description": "Server-written cached live market rates snapshot (latest)"
+    },
+    "/admins/{adminId}": {
+      "schema": "AdminUser",
+      "description": "Authorized admin records readable only by admins, written by server"
+    },
+    "/private_config/{configId}": {
+      "schema": "PrivateConfig",
+      "description": "Server-only secret API config denied to all client reads/writes"
+    }
+  }
+}

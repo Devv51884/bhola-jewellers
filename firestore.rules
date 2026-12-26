@@ -1,0 +1,80 @@
+rules_version = '2';
+
+// Assumed Data Model:
+//   - /public_settings/{settingId}: Public storefront branding, city, marquee tickers, Hindi notice, margins, product/future/spot configs. Server-written only.
+//   - /coins/{coinId}: Public gold/silver coin rate items (name, metal, purity, weightGrams, makingPerUnit, includeGst, mode, manualPrice, sortOrder, active). Server-written only.
+//   - /updates/{updateId}: Public date-stamped store updates and rate notices (title, body, date, category, createdAt). Server-written only.
+//   - /banners/{bannerId}: Public promotional carousel banners (eyebrow, title, subtitle, imageUrl, sortOrder, active). Server-written only.
+//   - /bank_accounts/{bankId}: Public shop bank transfer details intentionally displayed on storefront Bank Details tab (bankName, accountName, accountNumber, ifscCode, branchName, sortOrder). Server-written only.
+//   - /contacts/{contactId}: Public shop addresses and phone desk entries intentionally displayed on storefront Contact tab (type, label, value, sortOrder). Server-written only.
+//   - /market_rates/{snapshotId}: Server-cached live bullion snapshot from API Mitra (city, gold24kPerGram, gold22kPerGram, gold18kPerGram, silverPerKg, usdInr, goldChangePct, silverChangePct, source, fetchedAt). Server-written only.
+//   - /admins/{adminId}: Authorized admin email records (email, role, addedAt). Server-managed, readable only by primary verified owner admin.
+//   - /private_config/{configId}: Server-only API Mitra secret key storage. Denied to all clients.
+//
+// Access Matrix:
+//   - public_settings, coins, updates, banners, bank_accounts, contacts, market_rates -> get/list: public (storefront visitors); create/update/delete: denied (server Admin SDK only).
+//   - admins -> get/list: owner admin only (verified email == kandid5412@gmail.com); create/update/delete: denied (server Admin SDK only).
+//   - private_config -> get/list/create/update/delete: denied to all clients (server Admin SDK only).
+//   - All other paths -> denied by default.
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated()
+        && request.auth.token.email == 'kandid5412@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    match /public_settings/{settingId} {
+      allow get, list: if true;
+      allow create, update, delete: if false;
+    }
+
+    match /coins/{coinId} {
+      allow get, list: if true;
+      allow create, update, delete: if false;
+    }
+
+    match /updates/{updateId} {
+      allow get, list: if true;
+      allow create, update, delete: if false;
+    }
+
+    match /banners/{bannerId} {
+      allow get, list: if true;
+      allow create, update, delete: if false;
+    }
+
+    match /bank_accounts/{bankId} {
+      allow get, list: if true;
+      allow create, update, delete: if false;
+    }
+
+    match /contacts/{contactId} {
+      allow get, list: if true;
+      allow create, update, delete: if false;
+    }
+
+    match /market_rates/{snapshotId} {
+      allow get, list: if true;
+      allow create, update, delete: if false;
+    }
+
+    match /admins/{adminId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /private_config/{configId} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
