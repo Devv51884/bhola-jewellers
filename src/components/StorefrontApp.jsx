@@ -151,10 +151,10 @@ export default function StorefrontApp({ onOpenAdmin }) {
     }
   };
 
-  // Initial load + 30s live polling
+  // Initial load + 60s live spot refresh (API Mitra cached 24h server-side)
   useEffect(() => {
     fetchBootstrap();
-    const interval = setInterval(() => refreshRatesOnly(false), 30000);
+    const interval = setInterval(() => refreshRatesOnly(false), 60000);
     return () => clearInterval(interval);
   }, []);
 

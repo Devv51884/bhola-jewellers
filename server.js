@@ -21,11 +21,14 @@ const db = getFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
 
 const OWNER_EMAIL = 'kandid5412@gmail.com';
 const API_MITRA_BASE = 'https://api.apimitra.in';
-const CACHE_TTL_MS = 60 * 1000;
+// API Mitra free plan allows 100 calls/month & updates once daily (~3 calls/day = 90/month)
+const APIMITRA_TTL_MS = 24 * 60 * 60 * 1000;
+const SPOT_TTL_MS = 60 * 1000;
 
 let memoryCache = {
   snapshot: null,
   fetchedAtMs: 0,
+  spotFetchedAtMs: 0,
   city: null,
 };
 
@@ -424,6 +427,25 @@ function parseUsdInr(forexJson) {
   return null;
 }
 
+async function appendDailyHistory(city, metal, pricePerUnit, dateIso) {
+  if (!Number.isFinite(pricePerUnit) || pricePerUnit <= 0) return;
+  const dateKey = String(dateIso || new Date().toISOString()).slice(0, 10);
+  const docRef = db.collection('market_rates').doc(`daily_${city}_${metal}`);
+  try {
+    const snap = await docRef.get();
+    const existing = snap.exists && Array.isArray(snap.data()?.points) ? snap.data().points : [];
+    const map = new Map(existing.map((p) => [p.date, p.price]));
+    map.set(dateKey, Math.round(pricePerUnit));
+    const points = Array.from(map.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .slice(-30)
+      .map(([date, price]) => ({ date, price }));
+    await docRef.set({ city, metal, points, updatedAt: new Date().toISOString() }, { merge: true });
+  } catch (err) {
+    console.error('Save daily history error:', err.message);
+  }
+}
+
 async function fetchLiveMarketRates(city, force = false) {
   const normalizedCity = sanitizeString(city || 'agra', 60).toLowerCase() || 'agra';
   const now = Date.now();
@@ -432,75 +454,10 @@ async function fetchLiveMarketRates(city, force = false) {
     !force &&
     memoryCache.snapshot &&
     memoryCache.city === normalizedCity &&
-    now - memoryCache.fetchedAtMs < CACHE_TTL_MS
+    now - memoryCache.spotFetchedAtMs < SPOT_TTL_MS &&
+    now - memoryCache.fetchedAtMs < APIMITRA_TTL_MS
   ) {
     return memoryCache.snapshot;
-  }
-
-  const apiKey = await getApiMitraKey();
-  const headers = apiKey ? { 'x-api-key': apiKey } : {};
-
-  let gold24kPerGram = null;
-  let gold22kPerGram = null;
-  let gold18kPerGram = null;
-  let goldChangePct = 0;
-  let silverPerKg = null;
-  let silverChangePct = 0;
-  let usdInr = null;
-  let apiUpdatedAt = null;
-  let goldUsd = null;
-  let silverUsd = null;
-  let anyLive = false;
-
-  try {
-    const [goldRes, silverRes, forexRes, xauRes, xagRes] = await Promise.allSettled([
-      fetchJsonWithTimeout(`${API_MITRA_BASE}/commodities?metal=gold&city=${encodeURIComponent(normalizedCity)}`, headers),
-      fetchJsonWithTimeout(`${API_MITRA_BASE}/commodities?metal=silver&city=${encodeURIComponent(normalizedCity)}`, headers),
-      fetchJsonWithTimeout(`${API_MITRA_BASE}/forex?base=USD`, headers),
-      fetchJsonWithTimeout('https://api.gold-api.com/price/XAU', {}, 6000),
-      fetchJsonWithTimeout('https://api.gold-api.com/price/XAG', {}, 6000),
-    ]);
-
-    if (goldRes.status === 'fulfilled' && goldRes.value.ok && Array.isArray(goldRes.value.data?.data) && goldRes.value.data.data[0]) {
-      const row = goldRes.value.data.data[0];
-      const p24 = Number(row.price);
-      if (Number.isFinite(p24) && p24 > 0) {
-        gold24kPerGram = p24;
-        gold22kPerGram = Number(row.details?.price_22k) || Number((p24 * 0.9167).toFixed(2));
-        gold18kPerGram = Number(row.details?.price_18k) || Number((p24 * 0.75).toFixed(2));
-        goldChangePct = Number(row.change_pct) || 0;
-        apiUpdatedAt = row.updated_at || null;
-        anyLive = true;
-      }
-    }
-
-    if (silverRes.status === 'fulfilled' && silverRes.value.ok && Array.isArray(silverRes.value.data?.data) && silverRes.value.data.data[0]) {
-      const row = silverRes.value.data.data[0];
-      const parsedSilver = parseSilverPerKg(row);
-      if (parsedSilver) {
-        silverPerKg = parsedSilver;
-        silverChangePct = Number(row.change_pct) || 0;
-        if (!apiUpdatedAt && row.updated_at) apiUpdatedAt = row.updated_at;
-        anyLive = true;
-      }
-    }
-
-    if (forexRes.status === 'fulfilled' && forexRes.value.ok) {
-      const parsedFx = parseUsdInr(forexRes.value.data);
-      if (parsedFx) usdInr = parsedFx;
-    }
-
-    if (xauRes.status === 'fulfilled' && xauRes.value.ok) {
-      const px = Number(xauRes.value.data?.price);
-      if (Number.isFinite(px) && px > 0) goldUsd = Number(px.toFixed(2));
-    }
-
-    if (xagRes.status === 'fulfilled' && xagRes.value.ok) {
-      const px = Number(xagRes.value.data?.price);
-      if (Number.isFinite(px) && px > 0) silverUsd = Number(px.toFixed(2));
-    }
-  } catch (err) {
-    console.error('Market rates fetch failed:', err.message);
   }
 
   let cachedDoc = null;
@@ -511,8 +468,115 @@ async function fetchLiveMarketRates(city, force = false) {
     console.error('Read market_rates cache error:', err.message);
   }
 
+  const cachedApiMs = Date.parse(cachedDoc?.apiFetchedAt || cachedDoc?.fetchedAt || '') || 0;
+  const cacheSameCity = !cachedDoc?.city || cachedDoc.city === normalizedCity;
+  const apiCacheFresh =
+    !force &&
+    cacheSameCity &&
+    cachedDoc?.source === 'apimitra_live' &&
+    now - cachedApiMs < APIMITRA_TTL_MS;
+
   const baseFallback = cachedDoc || DEFAULT_FALLBACK_MARKET;
+  const apiKey = await getApiMitraKey();
+  const headers = apiKey ? { 'x-api-key': apiKey } : {};
+
+  const shouldCallApiMitra = Boolean(apiKey) && !apiCacheFresh;
+  const shouldCallSpot = force || now - memoryCache.spotFetchedAtMs >= SPOT_TTL_MS;
+
+  let gold24kPerGram = null;
+  let gold22kPerGram = null;
+  let gold18kPerGram = null;
+  let goldChangePct = baseFallback.goldChangePct || 0;
+  let silverPerKg = null;
+  let silverChangePct = baseFallback.silverChangePct || 0;
+  let usdInr = null;
+  let apiUpdatedAt = null;
+  let apiErrorCode = null;
+  let goldUsd = null;
+  let silverUsd = null;
+  let anyLive = false;
+
+  try {
+    const tasks = {
+      gold: shouldCallApiMitra
+        ? fetchJsonWithTimeout(`${API_MITRA_BASE}/commodities?metal=gold&city=${encodeURIComponent(normalizedCity)}`, headers)
+        : Promise.resolve(null),
+      silver: shouldCallApiMitra
+        ? fetchJsonWithTimeout(`${API_MITRA_BASE}/commodities?metal=silver&city=${encodeURIComponent(normalizedCity)}`, headers)
+        : Promise.resolve(null),
+      forex: shouldCallApiMitra
+        ? fetchJsonWithTimeout(`${API_MITRA_BASE}/forex?base=USD`, headers)
+        : Promise.resolve(null),
+      xau: shouldCallSpot
+        ? fetchJsonWithTimeout('https://api.gold-api.com/price/XAU', {}, 6000)
+        : Promise.resolve(null),
+      xag: shouldCallSpot
+        ? fetchJsonWithTimeout('https://api.gold-api.com/price/XAG', {}, 6000)
+        : Promise.resolve(null),
+    };
+
+    const [goldRes, silverRes, forexRes, xauRes, xagRes] = await Promise.allSettled([
+      tasks.gold,
+      tasks.silver,
+      tasks.forex,
+      tasks.xau,
+      tasks.xag,
+    ]);
+
+    if (goldRes.status === 'fulfilled' && goldRes.value) {
+      if (goldRes.value.ok && Array.isArray(goldRes.value.data?.data) && goldRes.value.data.data[0]) {
+        const row = goldRes.value.data.data[0];
+        const p24 = Number(row.price);
+        if (Number.isFinite(p24) && p24 > 0) {
+          gold24kPerGram = p24;
+          gold22kPerGram = Number(row.details?.price_22k) || Number((p24 * 0.9167).toFixed(2));
+          gold18kPerGram = Number(row.details?.price_18k) || Number((p24 * 0.75).toFixed(2));
+          goldChangePct = Number(row.change_pct) || 0;
+          apiUpdatedAt = row.updated_at || null;
+          anyLive = true;
+        }
+      } else if (goldRes.value.status === 429 || goldRes.value.data?.code === 'quota_exceeded') {
+        apiErrorCode = 'quota_exceeded';
+      } else if (goldRes.value.data?.code === 'service_not_activated') {
+        apiErrorCode = 'service_not_activated';
+      }
+    }
+
+    if (silverRes.status === 'fulfilled' && silverRes.value) {
+      if (silverRes.value.ok && Array.isArray(silverRes.value.data?.data) && silverRes.value.data.data[0]) {
+        const row = silverRes.value.data.data[0];
+        const parsedSilver = parseSilverPerKg(row);
+        if (parsedSilver) {
+          silverPerKg = parsedSilver;
+          silverChangePct = Number(row.change_pct) || 0;
+          if (!apiUpdatedAt && row.updated_at) apiUpdatedAt = row.updated_at;
+          anyLive = true;
+        }
+      } else if (!apiErrorCode && (silverRes.value.status === 429 || silverRes.value.data?.code === 'quota_exceeded')) {
+        apiErrorCode = 'quota_exceeded';
+      }
+    }
+
+    if (forexRes.status === 'fulfilled' && forexRes.value && forexRes.value.ok) {
+      const parsedFx = parseUsdInr(forexRes.value.data);
+      if (parsedFx) usdInr = parsedFx;
+    }
+
+    if (xauRes.status === 'fulfilled' && xauRes.value && xauRes.value.ok) {
+      const px = Number(xauRes.value.data?.price);
+      if (Number.isFinite(px) && px > 0) goldUsd = Number(px.toFixed(2));
+    }
+
+    if (xagRes.status === 'fulfilled' && xagRes.value && xagRes.value.ok) {
+      const px = Number(xagRes.value.data?.price);
+      if (Number.isFinite(px) && px > 0) silverUsd = Number(px.toFixed(2));
+    }
+  } catch (err) {
+    console.error('Market rates fetch failed:', err.message);
+  }
+
   const spotLive = goldUsd !== null || silverUsd !== null;
+  const nowIso = new Date().toISOString();
   const snapshot = anyLive
     ? {
         city: normalizedCity,
@@ -525,10 +589,12 @@ async function fetchLiveMarketRates(city, force = false) {
         silverUsd: silverUsd ?? baseFallback.silverUsd ?? null,
         spotSource: spotLive ? 'gold_api_live' : baseFallback.spotSource || 'estimated',
         apiUpdatedAt: apiUpdatedAt ?? baseFallback.apiUpdatedAt ?? null,
+        apiFetchedAt: nowIso,
+        apiErrorCode: null,
         goldChangePct,
         silverChangePct,
         source: 'apimitra_live',
-        fetchedAt: new Date().toISOString(),
+        fetchedAt: nowIso,
       }
     : {
         ...baseFallback,
@@ -536,17 +602,47 @@ async function fetchLiveMarketRates(city, force = false) {
         goldUsd: goldUsd ?? baseFallback.goldUsd ?? null,
         silverUsd: silverUsd ?? baseFallback.silverUsd ?? null,
         spotSource: spotLive ? 'gold_api_live' : baseFallback.spotSource || 'estimated',
-        source: cachedDoc?.source === 'apimitra_live' ? 'cached' : 'fallback',
-        fetchedAt: cachedDoc?.fetchedAt || new Date().toISOString(),
+        apiErrorCode: apiErrorCode ?? (apiCacheFresh ? null : baseFallback.apiErrorCode ?? null),
+        source: apiCacheFresh ? 'apimitra_live' : cachedDoc?.source === 'apimitra_live' ? 'cached' : 'fallback',
+        fetchedAt: cachedDoc?.fetchedAt || nowIso,
       };
 
-  memoryCache = { snapshot, fetchedAtMs: now, city: normalizedCity };
+  memoryCache = {
+    snapshot,
+    fetchedAtMs: anyLive ? now : apiCacheFresh ? cachedApiMs : now,
+    spotFetchedAtMs: shouldCallSpot ? now : memoryCache.spotFetchedAtMs,
+    city: normalizedCity,
+  };
 
-  if (anyLive || spotLive) {
+  if (anyLive) {
     try {
       await db.collection('market_rates').doc('latest').set(snapshot);
+      await Promise.all([
+        appendDailyHistory(normalizedCity, 'gold', snapshot.gold24kPerGram * 10, snapshot.apiUpdatedAt || nowIso),
+        appendDailyHistory(normalizedCity, 'silver', snapshot.silverPerKg, snapshot.apiUpdatedAt || nowIso),
+      ]);
     } catch (err) {
       console.error('Save market_rates cache error:', err.message);
+    }
+  } else if (spotLive || apiErrorCode) {
+    try {
+      await db.collection('market_rates').doc('latest').set(
+        {
+          goldUsd: snapshot.goldUsd,
+          silverUsd: snapshot.silverUsd,
+          spotSource: snapshot.spotSource,
+          apiErrorCode: snapshot.apiErrorCode,
+        },
+        { merge: true }
+      );
+      if (snapshot.gold24kPerGram && snapshot.silverPerKg) {
+        await Promise.all([
+          appendDailyHistory(normalizedCity, 'gold', snapshot.gold24kPerGram * 10, snapshot.apiUpdatedAt || snapshot.fetchedAt),
+          appendDailyHistory(normalizedCity, 'silver', snapshot.silverPerKg, snapshot.apiUpdatedAt || snapshot.fetchedAt),
+        ]);
+      }
+    } catch (err) {
+      console.error('Merge spot snapshot error:', err.message);
     }
   }
   return snapshot;
@@ -799,27 +895,68 @@ app.get('/api/public/rates', async (req, res) => {
   }
 });
 
-// Public price history proxy for Trend Chart modal
+// Public price history proxy for Trend Chart modal (24h Firestore cached + daily snapshot fallback)
 app.get('/api/public/history', async (req, res) => {
   try {
     await ensureSeeded();
     const metal = ['gold', 'silver', 'platinum'].includes(req.query.metal) ? req.query.metal : 'gold';
     const days = Math.max(1, Math.min(30, Number(req.query.days) || 10));
     const settingsSnap = await db.collection('public_settings').doc('store').get();
-    const city = settingsSnap.exists ? settingsSnap.data().city || 'agra' : 'agra';
-    const apiKey = await getApiMitraKey();
-    const headers = apiKey ? { 'x-api-key': apiKey } : {};
+    const city = sanitizeString(settingsSnap.exists ? settingsSnap.data().city || 'agra' : 'agra', 60).toLowerCase();
 
-    const resp = await fetchJsonWithTimeout(
-      `${API_MITRA_BASE}/commodities/history?metal=${encodeURIComponent(metal)}&city=${encodeURIComponent(city)}&days=${days}`,
-      headers
-    );
-    if (resp.ok && Array.isArray(resp.data?.data) && resp.data.data.length > 0) {
-      return res.json({ status: 'ok', source: 'apimitra', city, metal, data: resp.data.data });
+    const cacheRef = db.collection('market_rates').doc(`history_${city}_${metal}`);
+    const dailyRef = db.collection('market_rates').doc(`daily_${city}_${metal}`);
+    const [cacheSnap, dailySnap] = await Promise.all([cacheRef.get(), dailyRef.get()]);
+
+    const cached = cacheSnap.exists ? cacheSnap.data() : null;
+    const cachedMs = Date.parse(cached?.fetchedAt || '') || 0;
+    if (cached && Array.isArray(cached.data) && cached.data.length > 0 && Date.now() - cachedMs < APIMITRA_TTL_MS) {
+      return res.json({ status: 'ok', source: 'apimitra', city, metal, data: cached.data });
     }
-    return res.json({ status: 'unavailable', city, metal, data: [] });
+
+    const apiKey = await getApiMitraKey();
+    let reason = apiKey ? 'unavailable' : 'no_key';
+
+    if (apiKey) {
+      const resp = await fetchJsonWithTimeout(
+        `${API_MITRA_BASE}/commodities/history?metal=${encodeURIComponent(metal)}&city=${encodeURIComponent(city)}&days=${days}`,
+        { 'x-api-key': apiKey }
+      );
+      if (resp.ok && Array.isArray(resp.data?.data) && resp.data.data.length > 0) {
+        await cacheRef.set({
+          city,
+          metal,
+          data: resp.data.data,
+          fetchedAt: new Date().toISOString(),
+        });
+        return res.json({ status: 'ok', source: 'apimitra', city, metal, data: resp.data.data });
+      }
+      if (resp.status === 429 || resp.data?.code === 'quota_exceeded') {
+        reason = 'quota_exceeded';
+      } else if (resp.data?.code === 'service_not_activated') {
+        reason = 'service_not_activated';
+      }
+    }
+
+    // If API Mitra history hit quota/unavailable, use previously cached history or saved daily snapshots
+    if (cached && Array.isArray(cached.data) && cached.data.length > 0) {
+      return res.json({ status: 'ok', source: 'apimitra', city, metal, data: cached.data });
+    }
+
+    const dailyPoints = dailySnap.exists && Array.isArray(dailySnap.data()?.points) ? dailySnap.data().points : [];
+    if (dailyPoints.length >= 2) {
+      return res.json({
+        status: 'ok',
+        source: 'daily_cache',
+        city,
+        metal,
+        data: dailyPoints.slice(-days),
+      });
+    }
+
+    return res.json({ status: 'unavailable', reason, city, metal, data: [] });
   } catch (err) {
-    res.json({ status: 'unavailable', data: [], error: err.message });
+    res.json({ status: 'unavailable', reason: 'unavailable', data: [], error: err.message });
   }
 });
 

@@ -583,6 +583,16 @@ export default function AdminPanel({ onBackToStore }) {
                     </div>
                   )}
 
+                  {market?.apiErrorCode === 'quota_exceeded' && (
+                    <div className="admin-alert admin-alert--error">
+                      <AlertCircle size={18} />
+                      <span>
+                        <strong>API Mitra monthly quota (100 calls/month on Free Plan) reached.</strong>{' '}
+                        Caching has been increased to <strong>24 hours</strong> so future months stay safely under 100 calls. Your latest Agra rates stay cached on the app until the quota resets on the 1st (or upgrade at apimitra.in/app/billing).
+                      </span>
+                    </div>
+                  )}
+
                   <div className="admin-card">
                     <h3>Branding &amp; Default City</h3>
                     <div className="form-grid">
