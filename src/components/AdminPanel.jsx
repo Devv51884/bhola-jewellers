@@ -531,27 +531,43 @@ export default function AdminPanel({ onBackToStore }) {
                         {market?.source === 'apimitra_live' ? 'API Mitra Live' : market?.source === 'cached' ? 'Cached Snapshot' : 'Fallback Demo'}
                       </span>
                       <span className="stat-card__sub">
-                        Key: {apiInfo.configured ? apiInfo.masked : 'Not configured yet'}
+                        {market?.apiUpdatedAt
+                          ? `API Updated: ${new Date(market.apiUpdatedAt).toLocaleString('en-IN', {
+                              timeZone: 'Asia/Kolkata',
+                              day: '2-digit',
+                              month: 'short',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })} IST`
+                          : `Key: ${apiInfo.configured ? apiInfo.masked : 'Not configured yet'}`}
                       </span>
                     </div>
                     <div className="stat-card">
-                      <span className="stat-card__label">Gold 24K (10 Gm)</span>
+                      <span className="stat-card__label">Raw Gold 24K (10 Gm)</span>
                       <span className="stat-card__value">
                         ₹{Math.round((market?.gold24kPerGram || 0) * 10).toLocaleString('en-IN')}
                       </span>
-                      <span className="stat-card__sub">22K: ₹{Math.round((market?.gold22kPerGram || 0) * 10).toLocaleString('en-IN')} / 10g</span>
+                      <span className="stat-card__sub">
+                        22K: ₹{Math.round((market?.gold22kPerGram || 0) * 10).toLocaleString('en-IN')} • 18K: ₹{Math.round((market?.gold18kPerGram || 0) * 10).toLocaleString('en-IN')}
+                      </span>
                     </div>
                     <div className="stat-card">
-                      <span className="stat-card__label">Silver (1 Kg)</span>
+                      <span className="stat-card__label">Raw Silver (1 Kg)</span>
                       <span className="stat-card__value">
                         ₹{Math.round(market?.silverPerKg || 0).toLocaleString('en-IN')}
                       </span>
                       <span className="stat-card__sub">USD/INR: {Number(market?.usdInr || 0).toFixed(2)}</span>
                     </div>
                     <div className="stat-card">
-                      <span className="stat-card__label">Catalog Summary</span>
-                      <span className="stat-card__value">{coins.length} Coins</span>
-                      <span className="stat-card__sub">{updates.length} Updates • {banners.length} Banners</span>
+                      <span className="stat-card__label">
+                        Live Spot ({market?.spotSource === 'gold_api_live' ? 'XAU/XAG Live' : 'Est.'})
+                      </span>
+                      <span className="stat-card__value">
+                        ${Number(market?.goldUsd || 0).toFixed(2)}
+                      </span>
+                      <span className="stat-card__sub">
+                        Silver $: {Number(market?.silverUsd || 0).toFixed(2)} • {coins.length} Coins
+                      </span>
                     </div>
                   </div>
 

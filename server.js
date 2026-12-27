@@ -74,7 +74,7 @@ const DEFAULT_SETTINGS = {
   branchNote: 'We Do Not have Any Other Branch.',
   gstPercent: 3,
   gold9950Margin: 0,
-  gold9999Margin: 642,
+  gold9999Margin: 0,
   silver9999Margin: 0,
   products: [
     {
@@ -330,6 +330,18 @@ async function ensureSeeded() {
       });
       batch.set(db.collection('market_rates').doc('latest'), DEFAULT_FALLBACK_MARKET);
       await batch.commit();
+    } else {
+      const existing = snap.data() || {};
+      if (!existing.marginResetV1 && Number(existing.gold9999Margin) === 642) {
+        await settingsRef.set(
+          {
+            gold9999Margin: 0,
+            marginResetV1: true,
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        );
+      }
     }
   })().catch((err) => {
     console.error('Seed check error:', err.message);
@@ -435,13 +447,18 @@ async function fetchLiveMarketRates(city, force = false) {
   let silverPerKg = null;
   let silverChangePct = 0;
   let usdInr = null;
+  let apiUpdatedAt = null;
+  let goldUsd = null;
+  let silverUsd = null;
   let anyLive = false;
 
   try {
-    const [goldRes, silverRes, forexRes] = await Promise.allSettled([
+    const [goldRes, silverRes, forexRes, xauRes, xagRes] = await Promise.allSettled([
       fetchJsonWithTimeout(`${API_MITRA_BASE}/commodities?metal=gold&city=${encodeURIComponent(normalizedCity)}`, headers),
       fetchJsonWithTimeout(`${API_MITRA_BASE}/commodities?metal=silver&city=${encodeURIComponent(normalizedCity)}`, headers),
       fetchJsonWithTimeout(`${API_MITRA_BASE}/forex?base=USD`, headers),
+      fetchJsonWithTimeout('https://api.gold-api.com/price/XAU', {}, 6000),
+      fetchJsonWithTimeout('https://api.gold-api.com/price/XAG', {}, 6000),
     ]);
 
     if (goldRes.status === 'fulfilled' && goldRes.value.ok && Array.isArray(goldRes.value.data?.data) && goldRes.value.data.data[0]) {
@@ -452,6 +469,7 @@ async function fetchLiveMarketRates(city, force = false) {
         gold22kPerGram = Number(row.details?.price_22k) || Number((p24 * 0.9167).toFixed(2));
         gold18kPerGram = Number(row.details?.price_18k) || Number((p24 * 0.75).toFixed(2));
         goldChangePct = Number(row.change_pct) || 0;
+        apiUpdatedAt = row.updated_at || null;
         anyLive = true;
       }
     }
@@ -462,6 +480,7 @@ async function fetchLiveMarketRates(city, force = false) {
       if (parsedSilver) {
         silverPerKg = parsedSilver;
         silverChangePct = Number(row.change_pct) || 0;
+        if (!apiUpdatedAt && row.updated_at) apiUpdatedAt = row.updated_at;
         anyLive = true;
       }
     }
@@ -470,8 +489,18 @@ async function fetchLiveMarketRates(city, force = false) {
       const parsedFx = parseUsdInr(forexRes.value.data);
       if (parsedFx) usdInr = parsedFx;
     }
+
+    if (xauRes.status === 'fulfilled' && xauRes.value.ok) {
+      const px = Number(xauRes.value.data?.price);
+      if (Number.isFinite(px) && px > 0) goldUsd = Number(px.toFixed(2));
+    }
+
+    if (xagRes.status === 'fulfilled' && xagRes.value.ok) {
+      const px = Number(xagRes.value.data?.price);
+      if (Number.isFinite(px) && px > 0) silverUsd = Number(px.toFixed(2));
+    }
   } catch (err) {
-    console.error('API Mitra fetch failed:', err.message);
+    console.error('Market rates fetch failed:', err.message);
   }
 
   let cachedDoc = null;
@@ -483,6 +512,7 @@ async function fetchLiveMarketRates(city, force = false) {
   }
 
   const baseFallback = cachedDoc || DEFAULT_FALLBACK_MARKET;
+  const spotLive = goldUsd !== null || silverUsd !== null;
   const snapshot = anyLive
     ? {
         city: normalizedCity,
@@ -491,6 +521,10 @@ async function fetchLiveMarketRates(city, force = false) {
         gold18kPerGram: gold18kPerGram ?? baseFallback.gold18kPerGram,
         silverPerKg: silverPerKg ?? baseFallback.silverPerKg,
         usdInr: usdInr ?? baseFallback.usdInr ?? 86.45,
+        goldUsd: goldUsd ?? baseFallback.goldUsd ?? null,
+        silverUsd: silverUsd ?? baseFallback.silverUsd ?? null,
+        spotSource: spotLive ? 'gold_api_live' : baseFallback.spotSource || 'estimated',
+        apiUpdatedAt: apiUpdatedAt ?? baseFallback.apiUpdatedAt ?? null,
         goldChangePct,
         silverChangePct,
         source: 'apimitra_live',
@@ -499,13 +533,16 @@ async function fetchLiveMarketRates(city, force = false) {
     : {
         ...baseFallback,
         city: normalizedCity,
+        goldUsd: goldUsd ?? baseFallback.goldUsd ?? null,
+        silverUsd: silverUsd ?? baseFallback.silverUsd ?? null,
+        spotSource: spotLive ? 'gold_api_live' : baseFallback.spotSource || 'estimated',
         source: cachedDoc?.source === 'apimitra_live' ? 'cached' : 'fallback',
         fetchedAt: cachedDoc?.fetchedAt || new Date().toISOString(),
       };
 
   memoryCache = { snapshot, fetchedAtMs: now, city: normalizedCity };
 
-  if (anyLive) {
+  if (anyLive || spotLive) {
     try {
       await db.collection('market_rates').doc('latest').set(snapshot);
     } catch (err) {
@@ -595,9 +632,15 @@ function computeBoard(settings, market, coins) {
     ? settings.spots
     : DEFAULT_SETTINGS.spots;
 
-  // Compute international spot estimate from domestic INR & USD/INR (approx. after duty parity factor)
-  const goldUsdEst = Number((((Number(market?.gold24kPerGram) || 12772.3) * 31.1035) / usdInr * 0.90).toFixed(2));
-  const silverUsdEst = Number((((silverKg / 1000) * 31.1035) / usdInr * 0.88).toFixed(2));
+  // Use live XAU/XAG spot USD when available; fall back to INR parity estimate only if feed unreachable
+  const goldUsdEst =
+    Number(market?.goldUsd) > 0
+      ? Number(Number(market.goldUsd).toFixed(2))
+      : Number((((Number(market?.gold24kPerGram) || 12772.3) * 31.1035) / usdInr * 0.90).toFixed(2));
+  const silverUsdEst =
+    Number(market?.silverUsd) > 0
+      ? Number(Number(market.silverUsd).toFixed(2))
+      : Number((((silverKg / 1000) * 31.1035) / usdInr * 0.88).toFixed(2));
 
   const spots = spotsRaw.map((s) => {
     if (s.mode === 'manual') return s;
@@ -872,10 +915,12 @@ app.post('/api/admin/test-api', requireAdmin, async (req, res) => {
     const keyToUse = overrideKey || (await getApiMitraKey());
     const headers = keyToUse ? { 'x-api-key': keyToUse } : {};
 
-    const [gold, silver, forex] = await Promise.all([
+    const [gold, silver, forex, xau, xag] = await Promise.all([
       fetchJsonWithTimeout(`${API_MITRA_BASE}/commodities?metal=gold&city=${encodeURIComponent(city)}`, headers),
       fetchJsonWithTimeout(`${API_MITRA_BASE}/commodities?metal=silver&city=${encodeURIComponent(city)}`, headers),
       fetchJsonWithTimeout(`${API_MITRA_BASE}/forex?base=USD`, headers),
+      fetchJsonWithTimeout('https://api.gold-api.com/price/XAU', {}, 6000),
+      fetchJsonWithTimeout('https://api.gold-api.com/price/XAG', {}, 6000),
     ]);
 
     res.json({
@@ -884,6 +929,10 @@ app.post('/api/admin/test-api', requireAdmin, async (req, res) => {
       gold: { ok: gold.ok, status: gold.status, sample: gold.data?.data?.[0] || gold.data },
       silver: { ok: silver.ok, status: silver.status, sample: silver.data?.data?.[0] || silver.data },
       forex: { ok: forex.ok, status: forex.status, parsedUsdInr: parseUsdInr(forex.data) },
+      spotUsd: {
+        xau: xau.ok ? Number(xau.data?.price) : null,
+        xag: xag.ok ? Number(xag.data?.price) : null,
+      },
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
